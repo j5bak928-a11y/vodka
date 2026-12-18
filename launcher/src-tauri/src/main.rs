@@ -108,7 +108,16 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
     let first_run = first_run::no_config(&config_path);
     let (config, notice) = match Config::load(&state.base) {
         Ok(config) => (config, None),
-        Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
+        Err(error) => {
+            let mut notice = format!("{error:#}");
+            if let Some(copy) = config::preserve_unreadable(&state.base) {
+                notice.push_str(&format!(
+                    "\nA copy of the unreadable settings was kept at {}.",
+                    copy.display()
+                ));
+            }
+            (Config::initial(&state.base), Some(notice))
+        }
     };
     Ok(Bootstrap {
         platform: platform::capabilities(&state.base, &config),
@@ -206,6 +215,26 @@ fn updater_webview_reload_can_bootstrap_after_a_failed_install() {
     assert_eq!(failure.unwrap_err().to_string(), "failed to restart");
     let boot = reloaded.unwrap().join().unwrap().unwrap();
     assert_eq!(boot.config_path, state.base.join("launcher-config.json"));
+}
+
+#[test]
+fn bootstrap_keeps_an_unreadable_config_and_names_the_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = Launcher::new(temp.path().to_owned());
+    let path = state.base.join(config::CONFIG_FILE);
+    let broken = br#"{"activeProfile": "Profile 1", "profiles": {"#;
+    fs::write(&path, broken).unwrap();
+
+    let boot = load_bootstrap(&state).unwrap();
+    let copy = state.base.join("launcher-config.json.corrupt-1");
+    assert!(!boot.first_run);
+    assert!(boot.notice.unwrap().contains(&copy.display().to_string()));
+    assert_eq!(fs::read(&copy).unwrap(), broken);
+    // Bootstrap shows defaults but leaves the original in place.
+    assert_eq!(fs::read(&path).unwrap(), broken);
+    // A reload before any save reports the same copy instead of adding one.
+    load_bootstrap(&state).unwrap();
+    assert!(!state.base.join("launcher-config.json.corrupt-2").exists());
 }
 
 #[test]
