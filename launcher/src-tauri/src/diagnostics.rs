@@ -333,6 +333,7 @@ fn report(
         "Last Play failure (current session): {}",
         crash.map(|c| scrub.line(&c)).as_deref().unwrap_or("none")
     );
+    let _ = writeln!(text, "{}", crate::crash_guard::report_line(base, config.crash_guard));
     history.append_logs(&mut text, &scrub, count);
     text.truncate(text.floor_char_boundary(REPORT_BYTES));
     text

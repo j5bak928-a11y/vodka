@@ -78,6 +78,8 @@ struct Status {
     cancelled: bool,
     startup_error: Option<StartupError>,
     crash: Option<crash::Crash>,
+    /// What the crash card offers after repeated crashes (`crash_guard.rs`).
+    crash_guard: Option<crate::crash_guard::Offer>,
 }
 
 #[derive(Serialize, Clone)]
@@ -96,6 +98,8 @@ struct Active {
 pub struct Runner {
     active: Arc<Mutex<Active>>,
     pub(crate) history: Arc<Mutex<crate::diagnostics::History>>,
+    /// Crashes in a row while the crash guard is off, in memory only.
+    pub(crate) guard: crate::crash_guard::Memory,
 }
 
 pub(crate) use crate::platform::{command, ensure_nvprofile, run_nvprofile_elevated};

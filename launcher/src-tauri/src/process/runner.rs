@@ -63,6 +63,7 @@ impl Status {
             cancelled: false,
             startup_error: None,
             crash: None,
+            crash_guard: None,
         }
     }
 }
@@ -132,6 +133,8 @@ impl Runner {
         let operation = self.reserve(kind)?;
         config.validate()?;
         crate::platform::ready(base)?;
+        // The player's own launch options, before vendor and launch adjustments.
+        let chosen = (kind == Kind::Play).then(|| config.clone());
         let mut config = config;
         let ctx = LaunchContext::new(&mut config, kind)?;
         let root = runtime_dir(&config.paths.larp_exe)?;
@@ -147,6 +150,9 @@ impl Runner {
             let changes = ctx.settings_changes(&config, changes);
             settings::save(&config.paths.data_dir, &changes)?;
         }
+        // Taken after settings.ini is saved, so it holds what this launch uses.
+        let session = chosen.as_ref().map(crate::crash_guard::Session::start);
+        let base = base.to_owned();
         let log = open_launcher_log(&base.join("logs"))?;
         let mut output = Output {
             installation,
@@ -171,7 +177,10 @@ impl Runner {
             for line in crate::diagnostics::startup_gpu_lines(&hardware) {
                 output.note(line);
             }
+            let began = Instant::now();
             let result = runner.run(&ctx, first, &config, &root, nvidia, &mut output);
+            let ran = began.elapsed();
+            let quit = matches!(&result, Ok(report) if report.exit.success());
             if kind == Kind::Play
                 && config.launch.auto_minimize
                 && let Some(window) = output.app.get_webview_window("main")
@@ -260,12 +269,54 @@ impl Runner {
                     }
                 }
             };
+            if let Some(session) = &session {
+                let crash = output.status.crash.as_ref().map(|crash| crash.id);
+                let stopped = output.status.cancelled;
+                match runner.session_offer(&base, &config, session, ran, quit, stopped, crash) {
+                    Ok(offer) => output.status.crash_guard = offer,
+                    // Logged only: the guard never changes the session's result.
+                    Err(error) => output.note(format!("Crash guard: {error:#}")),
+                }
+            }
             output.note(&message);
             operation.finish(output.status, message, |status| {
                 let _ = output.app.emit("process-status", status);
             });
         });
         Ok(())
+    }
+
+    /// Tells the crash guard how this Play session ended and returns what
+    /// the crash card should offer. A failure only means no offer this time.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn session_offer(
+        &self,
+        base: &Path,
+        config: &Config,
+        session: &crate::crash_guard::Session,
+        ran: Duration,
+        quit: bool,
+        stopped: bool,
+        crash: Option<&str>,
+    ) -> Result<Option<crate::crash_guard::Offer>> {
+        let outcome = crate::crash_guard::outcome(ran, quit, stopped, crash);
+        let enabled_mods = || {
+            crate::mods::list(config)
+                .mods
+                .into_iter()
+                .filter(|entry| entry.enabled)
+                .map(|entry| entry.name)
+                .collect()
+        };
+        crate::crash_guard::finish(
+            base,
+            config.crash_guard,
+            &self.guard,
+            session,
+            outcome,
+            crate::updater::CURRENT_VERSION,
+            enabled_mods,
+        )
     }
 
     fn run(

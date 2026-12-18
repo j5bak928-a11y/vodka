@@ -3,6 +3,7 @@
 mod bindings;
 mod budget;
 mod config;
+mod crash_guard;
 mod cpu;
 mod diagnostics;
 mod first_run;
@@ -403,6 +404,22 @@ fn edit_profile(
     }
     reply(platform::ready(&state.base))?;
     profiles::edit(&state.base, config, action).map_err(|error| error.to_string())
+}
+
+/// The crash card's "Switch to those settings": the crash guard's saved
+/// settings become a new profile, through the same checks as a profile edit.
+#[tauri::command]
+fn restore_known_good(
+    state: State<'_, Launcher>,
+    config: Config,
+    name: String,
+) -> Reply<(Config, Values)> {
+    let (_operation, _settings) = begin_operation(&state, "profile-busy")?;
+    if state.runner.busy() {
+        return Err("profile-busy".into());
+    }
+    reply(platform::ready(&state.base))?;
+    crash_guard::restore(&state.base, config, &name).map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -1107,6 +1124,7 @@ fn main() {
             start_process,
             stop_process,
             diagnostics::build_diagnostics,
+            restore_known_good,
             runtime_status,
             runtimes::open_runtime_folder,
             first_run::resolve_game_path,

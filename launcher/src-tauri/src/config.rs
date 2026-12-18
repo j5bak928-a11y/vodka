@@ -262,6 +262,10 @@ pub struct Config {
     pub language: String,
     #[serde(rename = "rememberWindowState")]
     pub remember_window_state: bool,
+    /// The opt-in crash-loop guard (`crash_guard.rs`). Off by default and
+    /// kept out of profiles, so switching profiles never turns it on or off.
+    #[serde(rename = "crashGuard")]
+    pub crash_guard: bool,
 }
 
 impl Default for Config {
@@ -276,6 +280,7 @@ impl Default for Config {
             theme: Theme::default(),
             language: default_language(),
             remember_window_state: true,
+            crash_guard: false,
         }
     }
 }
@@ -469,9 +474,9 @@ impl Config {
 pub const CONFIG_FILE: &str = "launcher-config.json";
 const KEPT_UNREADABLE: usize = 5;
 
-/// The JSON in a saved `launcher-config.json`. Windows editors may add a
-/// UTF-8 byte order mark on each save, and serde_json rejects them.
-fn saved_json(text: &str) -> &str {
+/// The JSON in a saved launcher file. Windows editors may add a UTF-8 byte
+/// order mark on each save, and serde_json rejects them.
+pub(crate) fn saved_json(text: &str) -> &str {
     text.trim_start_matches('\u{feff}')
 }
 
@@ -481,17 +486,26 @@ fn saved_json(text: &str) -> &str {
 /// returns `None` and never blocks a save: an unwritable folder must not make
 /// settings unsaveable. A missing, empty or readable file is left alone.
 pub(crate) fn preserve_unreadable(base: &Path) -> Option<PathBuf> {
-    let bytes = fs::read(base.join(CONFIG_FILE)).ok()?;
-    // Judge the file exactly as `Config::read_saved` reads it.
-    let readable = std::str::from_utf8(&bytes).is_ok_and(|text| {
+    keep_unreadable(&base.join(CONFIG_FILE), |json| {
+        serde_json::from_str::<Config>(json).is_ok()
+    })
+}
+
+/// The same for any launcher JSON file. `readable` gets the text as
+/// `saved_json` leaves it and decides whether the file can be used as it is.
+/// Text that is not UTF-8 is unreadable, as `Config::read_saved` finds it.
+pub(crate) fn keep_unreadable(path: &Path, readable: impl Fn(&str) -> bool) -> Option<PathBuf> {
+    let bytes = fs::read(path).ok()?;
+    let usable = std::str::from_utf8(&bytes).is_ok_and(|text| {
         let json = saved_json(text);
-        json.trim_ascii().is_empty() || serde_json::from_str::<Config>(json).is_ok()
+        json.trim_ascii().is_empty() || readable(json)
     });
-    if readable {
+    if usable {
         return None;
     }
+    let name = path.file_name()?.to_string_lossy().into_owned();
     for index in 1..=KEPT_UNREADABLE {
-        let copy = base.join(format!("{CONFIG_FILE}.corrupt-{index}"));
+        let copy = path.with_file_name(format!("{name}.corrupt-{index}"));
         match fs::read(&copy) {
             Ok(existing) if existing == bytes => return Some(copy),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
