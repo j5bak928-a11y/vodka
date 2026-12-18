@@ -1,8 +1,10 @@
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
-    time::{Duration, Instant},
+    sync::{LazyLock, Mutex, PoisonError},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result, bail, ensure};
@@ -374,7 +376,7 @@ const PACKAGES: &[Package] = &[
     },
 ];
 
-#[derive(Clone, Copy, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 enum State {
     Verified,
     Installed,
@@ -455,22 +457,122 @@ fn verify(actual: &str, expected: &str, file: &str) -> Result<()> {
     Ok(())
 }
 
-fn status(root: &Path, package: &Package) -> Status {
-    let dir = root.join(package.folder);
-    let mut missing = Vec::new();
-    let mut mismatched = Vec::new();
-    for member in package.members {
-        let file = dir.join(member.name);
-        if !file.is_file() {
-            missing.push(member.name);
-        } else if !File::open(file)
-            .ok()
-            .and_then(|file| hash(file, member.size_limit()).ok())
-            .is_some_and(|actual| actual.eq_ignore_ascii_case(member.sha256))
-        {
-            mismatched.push(member.name);
+/// What a write leaves behind on a file. A replacement by rename, as `commit`
+/// does, changes the identity. On Unix the change time also catches an
+/// in-place rewrite that restores the modification time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    created: Option<SystemTime>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
+}
+
+impl Stamp {
+    fn of(meta: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: meta.len(),
+            modified: meta.modified().ok(),
+            created: meta.created().ok(),
+            #[cfg(unix)]
+            identity: (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec()),
         }
     }
+}
+
+/// Files whose content matched their pinned SHA-256 in this session. Boot and
+/// each System tab visit list every package, which re-read up to several
+/// hundred MB (the NR DLL alone may be 276 MB). Only matches are kept, so a
+/// mismatch is always hashed again. Installs and imports start and end with
+/// an empty cache, so their decisions and the status after them read every file.
+#[derive(Default)]
+struct Verified {
+    files: Mutex<HashMap<(PathBuf, &'static str), Stamp>>,
+    #[cfg(test)]
+    hashed: std::sync::atomic::AtomicUsize,
+}
+
+static SESSION: LazyLock<Verified> = LazyLock::new(Verified::default);
+
+impl Verified {
+    fn files(&self) -> std::sync::MutexGuard<'_, HashMap<(PathBuf, &'static str), Stamp>> {
+        // Each entry is inserted or removed whole, so a poisoned map is still consistent.
+        self.files.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn clear(&self) {
+        self.files().clear();
+    }
+
+    /// `None` when the file is missing or not a regular file.
+    fn matches(&self, file: &Path, member: &Member) -> Option<bool> {
+        let meta = fs::metadata(file).ok().filter(fs::Metadata::is_file)?;
+        // Stamp before reading: a write during hashing leaves a stale stamp,
+        // which the next check sees as a change.
+        let stamp = Stamp::of(&meta);
+        let key = (file.to_owned(), member.sha256);
+        if self.files().get(&key) == Some(&stamp) {
+            return Some(true);
+        }
+        #[cfg(test)]
+        self.hashed
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let matched = File::open(file)
+            .ok()
+            .and_then(|file| hash(file, member.size_limit()).ok())
+            .is_some_and(|actual| actual.eq_ignore_ascii_case(member.sha256));
+        let mut files = self.files();
+        if matched {
+            files.insert(key, stamp);
+        } else {
+            files.remove(&key);
+        }
+        Some(matched)
+    }
+
+    fn status(&self, root: &Path, package: &Package) -> Status {
+        let dir = root.join(package.folder);
+        let mut missing = Vec::new();
+        let mut mismatched = Vec::new();
+        for member in package.members {
+            match self.matches(&dir.join(member.name), member) {
+                None => missing.push(member.name),
+                Some(false) => mismatched.push(member.name),
+                Some(true) => {}
+            }
+        }
+        package_status(package, missing, mismatched)
+    }
+}
+
+/// Empties the session cache now and again when dropped, even after an error.
+struct Reverify;
+
+impl Reverify {
+    fn start() -> Self {
+        SESSION.clear();
+        Self
+    }
+}
+
+impl Drop for Reverify {
+    fn drop(&mut self) {
+        SESSION.clear();
+    }
+}
+
+fn status(root: &Path, package: &Package) -> Status {
+    SESSION.status(root, package)
+}
+
+fn package_status(
+    package: &Package,
+    missing: Vec<&'static str>,
+    mismatched: Vec<&'static str>,
+) -> Status {
     let status = if !missing.is_empty() {
         State::Missing
     } else if !mismatched.is_empty() {
@@ -768,6 +870,8 @@ fn bulk_packages() -> impl Iterator<Item = &'static Package> {
 
 pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
     if let Some(id) = id { lookup(id)?; }
+    // Decide what to download from the files' content, not from the cache.
+    let _reverify = Reverify::start();
     let client = Client::builder()
         .https_only(true)
         .connect_timeout(Duration::from_secs(15))
@@ -798,6 +902,7 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>) -> Result<()> {
 pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Result<()> {
     let package = lookup(id)?;
     ensure!(!files.is_empty(), "Choose at least one runtime file");
+    let _reverify = Reverify::start();
     let (dir, _guard) = prepare_dir(root, package)?;
     let mut staged = Vec::new();
     for file in files {
@@ -838,6 +943,106 @@ mod tests_contract;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
+
+    // SHA-256 of "abc".
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    const FIXTURE_MEMBERS: &[Member] =
+        &[Member::new("a.dll", "", ABC), Member::new("b.dll", "", ABC)];
+    const FIXTURE: Package = Package {
+        id: "fixture",
+        title: "Fixture",
+        // Non-empty details here must be translated (tests/localization.test.mjs).
+        detail: "",
+        folder: "runtime",
+        source: Source::Files { base: "" },
+        members: FIXTURE_MEMBERS,
+    };
+
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("runtime");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a.dll"), "abc").unwrap();
+        fs::write(dir.join("b.dll"), "abc").unwrap();
+        (temp, dir)
+    }
+
+    #[test]
+    fn unchanged_verified_files_are_not_read_again() {
+        let (temp, _) = fixture();
+        let cache = Verified::default();
+        assert_eq!(cache.status(temp.path(), &FIXTURE).status, State::Verified);
+        assert_eq!(cache.hashed.load(Ordering::Relaxed), 2);
+        for _ in 0..3 {
+            assert_eq!(cache.status(temp.path(), &FIXTURE).status, State::Verified);
+        }
+        assert_eq!(cache.hashed.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn changed_replaced_or_removed_files_are_checked_again() {
+        let (temp, dir) = fixture();
+        let cache = Verified::default();
+        cache.status(temp.path(), &FIXTURE);
+
+        // Same length, modification time restored: only the change time differs on Unix.
+        let a = dir.join("a.dll");
+        let modified = fs::metadata(&a).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(&a, "abd").unwrap();
+        File::options()
+            .write(true)
+            .open(&a)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        #[cfg(unix)]
+        {
+            let status = cache.status(temp.path(), &FIXTURE);
+            assert_eq!(status.status, State::Installed);
+            assert_eq!(status.mismatched, ["a.dll"]);
+        }
+
+        // Replaced by rename, as an install commits files.
+        let staged = dir.join("staged");
+        fs::write(&staged, "abc").unwrap();
+        fs::rename(&staged, &a).unwrap();
+        assert_eq!(cache.status(temp.path(), &FIXTURE).status, State::Verified);
+
+        fs::remove_file(dir.join("b.dll")).unwrap();
+        fs::create_dir(dir.join("b.dll")).unwrap();
+        let status = cache.status(temp.path(), &FIXTURE);
+        assert_eq!(status.status, State::Missing);
+        assert_eq!(status.missing, ["b.dll"]);
+    }
+
+    #[test]
+    fn mismatches_are_never_cached() {
+        let (temp, dir) = fixture();
+        fs::write(dir.join("a.dll"), "bad").unwrap();
+        let cache = Verified::default();
+        for round in 1..=3 {
+            assert_eq!(cache.status(temp.path(), &FIXTURE).mismatched, ["a.dll"]);
+            // b.dll is read once; a.dll on every round.
+            assert_eq!(cache.hashed.load(Ordering::Relaxed), 1 + round);
+        }
+    }
+
+    #[test]
+    fn installs_and_imports_start_and_end_with_a_full_check() {
+        let (temp, dir) = fixture();
+        let key = (dir.join("a.dll"), ABC);
+        let cached = || SESSION.files().contains_key(&key);
+        status(temp.path(), &FIXTURE);
+        assert!(cached());
+        let reverify = Reverify::start();
+        assert!(!cached());
+        status(temp.path(), &FIXTURE);
+        assert!(cached());
+        drop(reverify);
+        assert!(!cached());
+    }
 
     #[test]
     fn download_errors_show_a_stable_reason_without_network_details() {
