@@ -132,10 +132,7 @@ impl Runner {
         }
         let logs = base.join("logs");
         fs::create_dir_all(&logs)?;
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(logs.join("launcher.log"))?;
+        let log = open_log(&logs, LOG_LIMIT)?;
         let mut output = Output {
             installation,
             app,
