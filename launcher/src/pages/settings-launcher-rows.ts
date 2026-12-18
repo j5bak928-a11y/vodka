@@ -8,6 +8,7 @@ import { renderSwitch } from '../ui'
 import { views } from '../views'
 
 let savingWindowState: boolean | undefined
+let savingCrashGuard: boolean | undefined
 let editingShortcut = false
 let shortcutError: typeof state.notice
 
@@ -21,6 +22,15 @@ export function renderLauncherRows(): string {
       </div>
       <div class="setting-control-cell">
         ${renderSwitch('launcher', 'rememberWindowState', 'Remember window size and maximized state', checked, savingWindowState !== undefined)}
+      </div>
+    </div>
+    <div class="setting-row" data-row-key="crashGuard">
+      <div class="setting-info">
+        <label class="setting-label" for="launcher-crashGuard">${tx('Crash guard')}</label>
+        <p class="setting-desc">${tx('After two crashes in a row, VODKA offers to go back to the settings of your last session that worked. Nothing changes unless you choose it.')}</p>
+      </div>
+      <div class="setting-control-cell">
+        ${renderSwitch('launcher', 'crashGuard', 'Crash guard', savingCrashGuard ?? state.config.crashGuard ?? false, savingCrashGuard !== undefined)}
       </div>
     </div>
     ${state.boot?.platform?.shortcut === false ? '' : `<div class="setting-row" data-row-key="desktopShortcut">
@@ -56,6 +66,30 @@ export async function setWindowPreference(input: HTMLInputElement, value = input
       current.checked = state.config.rememberWindowState ?? true
       current.disabled = false
       if (document.activeElement === document.body) current.focus({ preventScroll: true })
+    }
+  }
+}
+
+/** Turns the crash guard on or off, from Settings or from the crash card. */
+export async function setCrashGuard(input: HTMLInputElement | null, value = input?.checked ?? true): Promise<void> {
+  if (state.updateInstalling || savingCrashGuard !== undefined) return
+  savingCrashGuard = value
+  if (input) input.disabled = true
+  try {
+    await saveConfig(undefined, { key: 'crashGuard', value }, async () => {
+      const current = el<HTMLInputElement>('launcher-crashGuard')
+      await setCrashGuard(current, value)
+      views.refreshSettingsViewPreservingFocus()
+    })
+    flashSaved(t('Saved'))
+  } catch {
+    // The shared queue reports the error and leaves the committed value intact.
+  } finally {
+    savingCrashGuard = undefined
+    const current = el<HTMLInputElement>('launcher-crashGuard')
+    if (current) {
+      current.checked = state.config.crashGuard ?? false
+      current.disabled = false
     }
   }
 }

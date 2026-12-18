@@ -1532,6 +1532,38 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   user-select: text;
 }
 
+#crash-card .crash-guard {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--danger) 25%, transparent);
+  font-size: 13.5px;
+  line-height: 1.55;
+  user-select: text;
+}
+
+.crash-guard h3 {
+  margin-bottom: 4px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.crash-guard p + p,
+.crash-guard ul {
+  margin-top: 4px;
+}
+
+.crash-guard ul {
+  padding-inline-start: 20px;
+}
+
+.crash-guard .crash-guard-note {
+  color: var(--fg-muted);
+}
+
+.crash-guard .console-actions {
+  margin-top: 10px;
+}
+
 #diagnostics-toast,
 #shortcut-toast {
   position: fixed;

@@ -23,7 +23,7 @@ function reportSaveFailure(error: unknown, retry?: () => Promise<void>): void {
   if (!hasStatus || !retry) setNotice(error, true)
 }
 
-type ConfigEdit = { key: 'cacheDir' | 'larpExe' | 'gameDir', value: string, gameFile?: string } | { key: 'linux', value: LinuxOptions } | { key: 'rememberWindowState', value: boolean }
+type ConfigEdit = { key: 'cacheDir' | 'larpExe' | 'gameDir', value: string, gameFile?: string } | { key: 'linux', value: LinuxOptions } | { key: 'rememberWindowState', value: boolean } | { key: 'crashGuard', value: boolean }
 
 function forkDefaultProfile(): void {
   const names = Object.keys(state.config.profiles).map(name => name.toLowerCase())
@@ -65,7 +65,9 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
     snapshot.paths.gameDir = state.config.paths.gameDir
     if (state.config.linux) snapshot.linux = structuredClone(state.config.linux)
     snapshot.rememberWindowState = state.config.rememberWindowState
+    snapshot.crashGuard = state.config.crashGuard ?? false
     if (edit?.key === 'rememberWindowState') snapshot.rememberWindowState = edit.value
+    else if (edit?.key === 'crashGuard') snapshot.crashGuard = edit.value
     else if (edit?.key === 'linux') snapshot.linux = edit.value
     else if (edit) {
       snapshot.paths[edit.key] = edit.value
@@ -76,6 +78,7 @@ function saveConfig(flashLabel?: string, edit?: ConfigEdit, retryEdit?: () => Pr
     }
     await invoke<void>('save_config', { config: snapshot })
     if (edit?.key === 'rememberWindowState') state.config.rememberWindowState = edit.value
+    else if (edit?.key === 'crashGuard') state.config.crashGuard = edit.value
     else if (edit?.key === 'linux') state.config.linux = snapshot.linux
     else if (edit) {
       state.config.paths[edit.key] = edit.value

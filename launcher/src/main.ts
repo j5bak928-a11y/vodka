@@ -6,7 +6,7 @@ import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
 import { firstRunProcessChanged, runFirstRunAction } from './pages/first-run'
-import { editShortcut, setWindowPreference } from './pages/settings-launcher-rows'
+import { editShortcut, setCrashGuard, setWindowPreference } from './pages/settings-launcher-rows'
 import {
   commitCapturedKey,
   domKeyToToken,
@@ -275,8 +275,9 @@ function wireEvents(): void {
       void changeMods(() => setMod(action, checked))
     } else if (target.dataset.autoscroll && target instanceof HTMLInputElement) {
       setAutoScroll(target.checked)
-    } else if (target.dataset.launcher === 'rememberWindowState' && target instanceof HTMLInputElement) {
-      void setWindowPreference(target).then(() => {
+    } else if ((target.dataset.launcher === 'rememberWindowState' || target.dataset.launcher === 'crashGuard') && target instanceof HTMLInputElement) {
+      const save = target.dataset.launcher === 'crashGuard' ? setCrashGuard : setWindowPreference
+      void save(target).then(() => {
         if (state.tab !== 'Settings') return
         if (state.changedOnly) drawSettingsTabContent()
         else syncSettingsCounts()

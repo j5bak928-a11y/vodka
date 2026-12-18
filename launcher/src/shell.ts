@@ -8,8 +8,9 @@ import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpda
 import { icons, pathsReady } from './controls'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
 import { setLanguage, t } from './i18n'
-import { updateCrashCard } from './pages/crash-card'
+import { runCrashGuardAction, updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
+import { setCrashGuard } from './pages/settings-launcher-rows'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
 import { launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
@@ -58,7 +59,7 @@ import {
   selectedRuntimes,
   tx,
 } from './render'
-import { profileEditBlocked, refreshProfileControls, runProfileAction } from './profiles'
+import { editProfile, profileEditBlocked, refreshProfileControls, runProfileAction } from './profiles'
 import { state } from './state'
 import { drawCoreMismatch } from './core-pairing'
 import { type ProcessKind, type Tab } from './types'
@@ -720,6 +721,18 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'dismiss-notice':
       setNotice()
+      break
+    case 'crash-guard-on':
+    case 'crash-guard-restore':
+    case 'crash-guard-back':
+    case 'crash-guard-later':
+      await runCrashGuardAction(name, {
+        turnOn: async () => {
+          await setCrashGuard(null, true)
+          return state.config.crashGuard === true
+        },
+        editProfile,
+      })
       break
     case 'view-crash':
       state.capturingBind = null

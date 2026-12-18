@@ -68,7 +68,7 @@ test('each editable launcher, title, path and binding setting has exactly one se
     ...[...launchFields, ...pathFields, ...definitions].map(f => f.key),
     ...actions, ...Object.keys(bindingDefaults),
     'theme', 'palette', 'language', 'uiScale', 'version', 'experimental', 'keybinds', 'preset', 'driverProfile',
-    'rememberWindowState', 'desktopShortcut',
+    'rememberWindowState', 'crashGuard', 'desktopShortcut',
   ]
   const keys = sections.flatMap(s => s.keys)
   assert.equal(keys.length, new Set(keys).size)
@@ -295,6 +295,8 @@ test('Changed combines live edits, optional paths, bindings and raw settings wit
   assert.deepEqual(changed(), ['bvh_quality', 'console', 'draw_scale', 'language', 'theme', 'uiScale'])
   state.config.rememberWindowState = false
   assert.deepEqual(changed(), ['bvh_quality', 'console', 'draw_scale', 'language', 'rememberWindowState', 'theme', 'uiScale'])
+  state.config.crashGuard = true
+  assert.deepEqual(changed(), ['bvh_quality', 'console', 'crashGuard', 'draw_scale', 'language', 'rememberWindowState', 'theme', 'uiScale'])
 })
 
 test('Graphics reset clears Pro detail with the tier and preserves Display edits', async () => {

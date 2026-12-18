@@ -1259,7 +1259,7 @@ test('profile labels, dialogs and errors use all 13 catalogs and keep stable opt
     esc, t, tx: (...args) => esc(t(...args)), icons: {},
   }
   runInNewContext(launcherScript(handlers.map(node => node.getText()).join('\n')), state)
-  const source = read('../src/profiles.ts')
+  const source = read('../src/profiles.ts') + read('../src/profile-label.ts')
   const keys = [...source.matchAll(/\btx?\('([^']+)'/g)].map(match => match[1])
   keys.push('Manage profiles', 'Choose the settings to use next time you play.')
   assert.equal(languages.length, 13)

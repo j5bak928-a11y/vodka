@@ -117,6 +117,8 @@ export interface PlatformFacts {
 export interface Config {
   linux?: LinuxOptions
   rememberWindowState: boolean
+  /** Offer the last working settings after repeated crashes. Off by default. */
+  crashGuard?: boolean
   paths: Paths
   launch: LaunchOptions
   activeProfile: string
