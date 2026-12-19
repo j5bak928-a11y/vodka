@@ -310,9 +310,8 @@ impl Config {
     pub fn read_saved(base: &Path) -> Result<Option<Self>> {
         let path = base.join("launcher-config.json");
         match fs::read_to_string(&path) {
-            Ok(json) => {
-                // Windows editors may add a UTF-8 byte order mark on each save.
-                serde_json::from_str(json.trim_start_matches('\u{feff}'))
+            Ok(text) => {
+                serde_json::from_str(saved_json(&text))
                     .map(Some)
                     .with_context(|| format!("Reading {}", path.display()))
             }
@@ -470,6 +469,12 @@ impl Config {
 pub const CONFIG_FILE: &str = "launcher-config.json";
 const KEPT_UNREADABLE: usize = 5;
 
+/// The JSON in a saved `launcher-config.json`. Windows editors may add a
+/// UTF-8 byte order mark on each save, and serde_json rejects them.
+fn saved_json(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}')
+}
+
 /// Copy a `launcher-config.json` that no longer parses to
 /// `launcher-config.json.corrupt-<n>`, keeping the first five distinct copies.
 /// Returns the copy holding the current bytes. A copy that cannot be made
@@ -477,8 +482,12 @@ const KEPT_UNREADABLE: usize = 5;
 /// settings unsaveable. A missing, empty or readable file is left alone.
 pub(crate) fn preserve_unreadable(base: &Path) -> Option<PathBuf> {
     let bytes = fs::read(base.join(CONFIG_FILE)).ok()?;
-    let json = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    if json.trim_ascii().is_empty() || serde_json::from_slice::<Config>(json).is_ok() {
+    // Judge the file exactly as `Config::read_saved` reads it.
+    let readable = std::str::from_utf8(&bytes).is_ok_and(|text| {
+        let json = saved_json(text);
+        json.trim_ascii().is_empty() || serde_json::from_str::<Config>(json).is_ok()
+    });
+    if readable {
         return None;
     }
     for index in 1..=KEPT_UNREADABLE {
@@ -932,13 +941,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(CONFIG_FILE);
         assert_eq!(preserve_unreadable(dir.path()), None);
-        // Unknown fields from a newer launcher and a BOM still parse.
+        // Unknown fields from a newer launcher and byte order marks still parse.
         fs::write(&path, b"\xef\xbb\xbf{\"futureSetting\": true}").unwrap();
+        assert_eq!(preserve_unreadable(dir.path()), None);
+        let twice = b"\xef\xbb\xbf\xef\xbb\xbf{\"futureSetting\": true}";
+        fs::write(&path, twice).unwrap();
+        assert!(Config::read_saved(dir.path()).unwrap().is_some());
         assert_eq!(preserve_unreadable(dir.path()), None);
         fs::write(&path, b" \r\n").unwrap();
         assert_eq!(preserve_unreadable(dir.path()), None);
         Config::initial(dir.path()).save(dir.path()).unwrap();
         assert!(!corrupt(dir.path(), 1).exists());
+    }
+
+    #[test]
+    fn a_config_that_is_not_utf8_is_unreadable_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = b"{\"language\": \"de\xff\"}";
+        fs::write(dir.path().join(CONFIG_FILE), broken).unwrap();
+        assert!(Config::read_saved(dir.path()).is_err());
+        assert_eq!(preserve_unreadable(dir.path()), Some(corrupt(dir.path(), 1)));
+        assert_eq!(fs::read(corrupt(dir.path(), 1)).unwrap(), broken);
     }
 
     #[test]
