@@ -225,6 +225,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_FLIP_REBASE",
     "LARP_PRESENT_MAX_INFLIGHT",
     "LARP_MEM_LOG",
+    "LARP_FRAMETIMES",
     "LARP_INSTANCE_LIST_GUARD",
     "LARP_RECORD_POOL",
     "LARP_NR_DIRECT_LEGACY",
@@ -232,6 +233,8 @@ const RUNTIME_ONLY: &[&str] = &[
     // still participates in the identity by default.
     "LARP_MOUSE_RAW_THREAD",
     "LARP_INPUT_SCRIPT",
+    "LARP_INPUT_SCRIPT_OUT",
+    "LARP_INPUT_RECORD",
     "LARP_CONTROLS",
     "LARP_PROMPTS",
     "LARP_MNK_BINDINGS",
@@ -1187,6 +1190,19 @@ mod tests {
                 assert_eq!(base.identity(), changed.identity());
                 assert_eq!(decode(&bytes, &changed.identity()).unwrap().get(&name(1)), Some(&name(2)));
             }
+        }
+    }
+
+    #[test]
+    fn recording_switches_preserve_the_warm_manifest() {
+        // Writing frame times, a recorded route or a script's marks reads
+        // nothing a pipeline is described from.
+        for name in ["LARP_FRAMETIMES", "LARP_INPUT_RECORD", "LARP_INPUT_SCRIPT_OUT"] {
+            assert!(RUNTIME_ONLY.contains(&name));
+            assert!(!affects_blobs(OsStr::new(name)), "{name}");
+        }
+        for name in ["LARP_FRAMETIMES_2", "LARP_INPUT_RECORD_2"] {
+            assert!(affects_blobs(OsStr::new(name)), "{name} must stay in the identity");
         }
     }
 
