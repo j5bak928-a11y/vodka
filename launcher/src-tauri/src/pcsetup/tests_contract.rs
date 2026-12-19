@@ -102,6 +102,26 @@ fn unknown_or_satisfied_probes_do_not_offer_system_changes() {
 }
 
 #[test]
+fn an_amd_card_gets_the_adrenalin_row_and_never_the_nvidia_one() {
+    let mut facts = Facts {
+        vendor: 0x1002,
+        gpu: "AMD Radeon RX 9060 XT".into(),
+        // Never read for AMD, but a stray value must not show an NVIDIA row.
+        nvidia_driver: Some((500, 0)),
+        ..Default::default()
+    };
+    assert!(check_driver(&facts).is_none(), "an unread Adrenalin version shows no row");
+    facts.amd_driver = Some("25.8.1".into());
+    let old = check_driver(&facts).unwrap();
+    assert_eq!(
+        (old.id, old.title, old.status, old.fix),
+        ("amd-driver", "AMD driver", Status::Warn, Some("Get the latest driver"))
+    );
+    facts.amd_driver = Some("26.11.2".into());
+    assert_eq!(check_driver(&facts).unwrap().status, Status::Ok);
+}
+
+#[test]
 fn only_system_fix_ids_are_authorized_and_only_two_require_a_runner() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -111,6 +131,7 @@ fn only_system_fix_ids_are_authorized_and_only_two_require_a_runner() {
     assert!(matches!(setup_fix("nvprofile", &exe), Ok(SetupFix::NvProfile(p)) if p == exe));
     for id in [
         "driver",
+        "amd-driver",
         "preset",
         "cpu",
         "gpu",

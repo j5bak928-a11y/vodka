@@ -173,3 +173,27 @@ test('PC fixes wait for automatic install cleanup only when taking the installat
   await s.reviewSetupChange('pagefile', false)
   assert.deepEqual(calls, ['pc_setup_preview pagefile', 'pc_setup_apply pagefile'])
 })
+
+test('System names the Adrenalin release for Radeon and keeps its driver download a single click', async () => {
+  const s = fixture()
+  s.hardware.driverVersion = '32.0.21001.9024'
+  s.setupChecks = [{ status: 'ok', id: 'amd-driver', title: 'AMD driver', detail: 'Adrenalin 26.11.2.' }]
+  assert.match(s.renderHardware(), /Adrenalin 26\.11\.2</)
+  assert.doesNotMatch(s.renderHardware(), /32\.0\.21001\.9024/)
+  const old = { status: 'warn', id: 'amd-driver', title: 'AMD driver', fix: 'Get the latest driver',
+    detail: 'Adrenalin 25.8.1. Older than 26.11.2, the version AMD cards are tested on: update it, especially if the game or shader preparation crashes in the AMD driver.' }
+  s.setupChecks = [old]
+  assert.match(s.renderHardware(), /Adrenalin 25\.8\.1</)
+  assert.match(s.renderSetup(), /data-fix="amd-driver"[^]*Get the latest driver/)
+  // Opening a download page is never part of "Apply all".
+  assert.equal(s.isBulkSetupFix(old), false)
+  // An unread version leaves the adapter's own driver number.
+  s.setupChecks = []
+  assert.match(s.renderHardware(), /32\.0\.21001\.9024/)
+
+  const { readFileSync } = await import('node:fs')
+  const system = readFileSync(new URL('../src/pages/system.ts', import.meta.url), 'utf8')
+  assert.match(system, /id === 'amd-driver'\) \{\s*await invoke<void>\('open_link', \{ name: 'amd-driver' \}\)/)
+  const main = readFileSync(new URL('../src-tauri/src/main.rs', import.meta.url), 'utf8')
+  assert.match(main, /\("amd-driver", "https:\/\/www\.amd\.com\/en\/support\/download\/drivers\.html"\)/)
+})

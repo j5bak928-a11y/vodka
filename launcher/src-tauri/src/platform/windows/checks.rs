@@ -138,6 +138,9 @@ pub(crate) fn facts() -> Facts {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     let fit = |card: &super::hardware::Adapter| super::dxr::host_fit((card.luid.LowPart, card.luid.HighPart));
     let mut facts = adapter_facts(super::hardware::adapters(), fit, live_hags);
+    if facts.vendor == 0x1002 {
+        facts.amd_driver = adrenalin_version(&facts.gpu);
+    }
     // SAFETY: GlobalMemoryStatusEx fills the sized memory structure.
     unsafe {
         let mut memory = MEMORYSTATUSEX {
@@ -162,6 +165,59 @@ pub(crate) fn nvidia_version(umd: u64) -> Option<(u32, u32)> {
     }
     let joined = (c % 10) * 10000 + d;
     Some((joined / 100, joined % 100))
+}
+
+/// One `REG_SZ` value under `HKEY_LOCAL_MACHINE`, `None` when the key or
+/// value is missing, unreadable or not a string.
+#[cfg(windows)]
+fn hklm_string(subkey: &str, name: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::HSTRING;
+
+    let (key, name) = (HSTRING::from(subkey), HSTRING::from(name));
+    let mut size = 0u32;
+    // SAFETY: both names are NUL-terminated. No data buffer on the size query.
+    unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, &key, &name, RRF_RT_REG_SZ, None, None, Some(&mut size)) }
+        .ok()
+        .ok()?;
+    let mut data = vec![0u16; (size as usize).div_ceil(2) + 1];
+    size = u32::try_from(std::mem::size_of_val(data.as_slice())).ok()?;
+    // SAFETY: size is the writable byte capacity of the UTF-16 buffer.
+    unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            &name,
+            RRF_RT_REG_SZ,
+            None,
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    data.truncate(size as usize / 2);
+    let text = String::from_utf16(&data).ok()?;
+    Some(text.trim_end_matches('\0').to_owned())
+}
+
+/// The Adrenalin version for the AMD card named `gpu`: each display
+/// adapter's driver key has its `RadeonSoftwareVersion` and `DriverDesc`;
+/// the AMD software key is the fallback.
+#[cfg(windows)]
+fn adrenalin_version(gpu: &str) -> Option<String> {
+    const DISPLAY: &str = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    // Driver keys are 0000, 0001, ...; removed adapters can leave gaps.
+    let adapters: Vec<(Option<String>, String)> = (0..32)
+        .filter_map(|i| {
+            let key = format!(r"{DISPLAY}\{i:04}");
+            let version = hklm_string(&key, "RadeonSoftwareVersion")?;
+            Some((hklm_string(&key, "DriverDesc"), version))
+        })
+        .collect();
+    crate::pcsetup::amd_driver::pick(gpu, adapters.iter().map(|(d, v)| (d.as_deref(), v.as_str())))
+        .map(str::to_owned)
+        .or_else(|| hklm_string(r"SOFTWARE\AMD\CN", "RadeonSoftwareVersion"))
 }
 
 /// The oldest NVIDIA driver the Setup tab is happy with.
@@ -193,6 +249,9 @@ pub(crate) fn check_gpu(facts: &Facts) -> Check {
 }
 
 pub(crate) fn check_driver(facts: &Facts) -> Option<Check> {
+    if facts.vendor == 0x1002 {
+        return crate::pcsetup::amd_driver::check(facts.amd_driver.as_deref());
+    }
     let (major, minor) = facts.nvidia_driver?;
     let title = "NVIDIA driver";
     let detail = format!("Version {major}.{minor:02}.");
