@@ -159,7 +159,16 @@ fn load_when_available(state: &Launcher, waiting: impl FnOnce()) -> Reply<Bootst
     let first_run = first_run::no_config(&config_path);
     let (config, notice) = match Config::load(&state.base) {
         Ok(config) => (config, None),
-        Err(error) => (Config::initial(&state.base), Some(format!("{error:#}"))),
+        Err(error) => {
+            let mut notice = format!("{error:#}");
+            if let Some(copy) = config::preserve_unreadable(&state.base) {
+                notice.push_str(&format!(
+                    "\nA copy of the unreadable settings was kept at {}.",
+                    copy.display()
+                ));
+            }
+            (Config::initial(&state.base), Some(notice))
+        }
     };
     Ok(Bootstrap {
         platform: platform::capabilities(&state.base, &config),
@@ -257,6 +266,26 @@ fn updater_webview_reload_can_bootstrap_after_a_failed_install() {
     assert_eq!(failure.unwrap_err().to_string(), "failed to restart");
     let boot = reloaded.unwrap().join().unwrap().unwrap();
     assert_eq!(boot.config_path, state.base.join("launcher-config.json"));
+}
+
+#[test]
+fn bootstrap_keeps_an_unreadable_config_and_names_the_copy() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = Launcher::new(temp.path().to_owned());
+    let path = state.base.join(config::CONFIG_FILE);
+    let broken = br#"{"activeProfile": "Profile 1", "profiles": {"#;
+    fs::write(&path, broken).unwrap();
+
+    let boot = load_bootstrap(&state).unwrap();
+    let copy = state.base.join("launcher-config.json.corrupt-1");
+    assert!(!boot.first_run);
+    assert!(boot.notice.unwrap().contains(&copy.display().to_string()));
+    assert_eq!(fs::read(&copy).unwrap(), broken);
+    // Bootstrap shows defaults but leaves the original in place.
+    assert_eq!(fs::read(&path).unwrap(), broken);
+    // A reload before any save reports the same copy instead of adding one.
+    load_bootstrap(&state).unwrap();
+    assert!(!state.base.join("launcher-config.json.corrupt-2").exists());
 }
 
 #[test]
@@ -817,9 +846,10 @@ async fn pc_setup_apply(
     .map_err(|error| error.to_string())?
 }
 
+// Scans %LOCALAPPDATA% at every start, so it must not run on the UI thread.
 #[tauri::command]
-fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Vec<pcsetup::SaveSource> {
-    pcsetup::find_saves(&data_dir, extra.as_deref())
+async fn find_saves(data_dir: PathBuf, extra: Option<PathBuf>) -> Reply<Vec<pcsetup::SaveSource>> {
+    blocking(move || pcsetup::find_saves(&data_dir, extra.as_deref())).await
 }
 
 #[tauri::command]
@@ -834,9 +864,17 @@ fn open_link(name: String) -> Reply<()> {
     })())
 }
 
+/// Run file work on the blocking pool. Tauri runs a command without `async` on
+/// the main thread, where a slow or cold disk freezes the window.
+async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Reply<T> {
+    async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
-fn list_mods(config: Config) -> mods::ModList {
-    mods::list(&config)
+async fn list_mods(config: Config) -> Reply<mods::ModList> {
+    blocking(move || mods::list(&config)).await
 }
 
 // Serialize changes with Play, shader preparation, save imports and updates.
@@ -850,23 +888,32 @@ fn change_mod<T>(state: &Launcher, change: impl FnOnce() -> Result<T>) -> Reply<
 }
 
 #[tauri::command]
-fn check_mods_dir(config: Config, path: PathBuf) -> Reply<PathBuf> {
-    reply(mods::validate_extra_dir(&config, &path))
+async fn check_mods_dir(config: Config, path: PathBuf) -> Reply<PathBuf> {
+    blocking(move || reply(mods::validate_extra_dir(&config, &path))).await?
+}
+
+// Each toggle rescans the folders and may hash the VISE proxy.
+#[tauri::command]
+async fn toggle_mod(state: State<'_, Launcher>, config: Config, path: PathBuf, enabled: bool) -> Reply<PathBuf> {
+    let state = state.inner().clone();
+    blocking(move || change_mod(&state, || mods::set_enabled(&config, &path, enabled))).await?
 }
 
 #[tauri::command]
-fn toggle_mod(state: State<'_, Launcher>, config: Config, path: PathBuf, enabled: bool) -> Reply<PathBuf> {
-    change_mod(&state, || mods::set_enabled(&config, &path, enabled))
+async fn toggle_vise(state: State<'_, Launcher>, config: Config, enabled: bool) -> Reply<()> {
+    let state = state.inner().clone();
+    blocking(move || change_mod(&state, || mods::set_vise_enabled(&config, enabled))).await?
 }
 
 #[tauri::command]
-fn toggle_vise(state: State<'_, Launcher>, config: Config, enabled: bool) -> Reply<()> {
-    change_mod(&state, || mods::set_vise_enabled(&config, enabled))
-}
-
-#[tauri::command]
-fn toggle_vise_item(state: State<'_, Launcher>, config: Config, kind: String, name: String, enabled: bool) -> Reply<()> {
-    change_mod(&state, || mods::set_vise_item_enabled(&config, &kind, &name, enabled))
+async fn toggle_vise_item(state: State<'_, Launcher>, config: Config, kind: String, name: String, enabled: bool) -> Reply<()> {
+    let state = state.inner().clone();
+    blocking(move || {
+        change_mod(&state, || {
+            mods::set_vise_item_enabled(&config, &kind, &name, enabled)
+        })
+    })
+    .await?
 }
 
 #[tauri::command]
@@ -899,6 +946,49 @@ fn open_cache(path: PathBuf) -> Reply<()> {
         ensure!(path.is_dir(), "The cache folder does not exist yet. Prepare shaders first.");
         open_directory(&path)
     })())
+}
+
+#[test]
+fn scanning_commands_leave_the_calling_thread() {
+    let caller = std::thread::current().id();
+    let worker = async_runtime::block_on(blocking(|| std::thread::current().id())).unwrap();
+    assert_ne!(caller, worker);
+    // A panic in the scan becomes an error reply instead of unwinding into the caller.
+    let panicked = async_runtime::block_on(blocking::<()>(|| panic!("scan failed")));
+    assert!(panicked.is_err());
+}
+
+#[test]
+fn moved_mod_commands_still_serialize_with_other_operations() {
+    let temp = tempfile::tempdir().unwrap();
+    let state = Launcher::new(temp.path().to_owned());
+    let _operation = state.operations.lock().unwrap();
+    let other = state.clone();
+    let change = async_runtime::block_on(blocking(move || {
+        change_mod(&other, || -> Result<()> {
+            panic!("changed mods during an operation")
+        })
+    }))
+    .unwrap();
+    assert_eq!(
+        change.unwrap_err(),
+        "Another launcher operation is in progress"
+    );
+}
+
+#[test]
+fn moved_scanning_commands_return_their_results() {
+    let temp = tempfile::tempdir().unwrap();
+    let saves = async_runtime::block_on(find_saves(temp.path().join("data"), None)).unwrap();
+    assert!(
+        saves
+            .iter()
+            .all(|source| !source.data_dir.starts_with(temp.path()))
+    );
+    let missing = temp.path().join("missing");
+    assert!(async_runtime::block_on(check_mods_dir(Config::default(), missing)).is_err());
+    // The list itself depends on LARP_MODS_DIR. The command must still answer.
+    async_runtime::block_on(list_mods(Config::default())).unwrap();
 }
 
 #[test]

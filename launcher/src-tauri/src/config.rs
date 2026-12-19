@@ -310,9 +310,8 @@ impl Config {
     pub fn read_saved(base: &Path) -> Result<Option<Self>> {
         let path = base.join("launcher-config.json");
         match fs::read_to_string(&path) {
-            Ok(json) => {
-                // Windows editors may add a UTF-8 byte order mark on each save.
-                serde_json::from_str(json.trim_start_matches('\u{feff}'))
+            Ok(text) => {
+                serde_json::from_str(saved_json(&text))
                     .map(Some)
                     .with_context(|| format!("Reading {}", path.display()))
             }
@@ -367,7 +366,18 @@ impl Config {
         let saved = self;
         let mut bytes = serde_json::to_vec_pretty(saved)?;
         bytes.push(b'\n');
-        settings::atomic_write(&base.join("launcher-config.json"), &bytes)
+        let path = base.join(CONFIG_FILE);
+        let staged = settings::stage_write(&path, &bytes)?;
+        // Bootstrap shows defaults when the saved file cannot be parsed. Keep
+        // the unreadable original before the first save replaces it.
+        let mut checked = false;
+        settings::persist_staged(staged, &path, || {
+            if !checked {
+                checked = true;
+                preserve_unreadable(base);
+            }
+            Ok(())
+        })
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -454,6 +464,46 @@ impl Config {
         }
         Ok(())
     }
+}
+
+pub const CONFIG_FILE: &str = "launcher-config.json";
+const KEPT_UNREADABLE: usize = 5;
+
+/// The JSON in a saved `launcher-config.json`. Windows editors may add a
+/// UTF-8 byte order mark on each save, and serde_json rejects them.
+fn saved_json(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}')
+}
+
+/// Copy a `launcher-config.json` that no longer parses to
+/// `launcher-config.json.corrupt-<n>`, keeping the first five distinct copies.
+/// Returns the copy holding the current bytes. A copy that cannot be made
+/// returns `None` and never blocks a save: an unwritable folder must not make
+/// settings unsaveable. A missing, empty or readable file is left alone.
+pub(crate) fn preserve_unreadable(base: &Path) -> Option<PathBuf> {
+    let bytes = fs::read(base.join(CONFIG_FILE)).ok()?;
+    // Judge the file exactly as `Config::read_saved` reads it.
+    let readable = std::str::from_utf8(&bytes).is_ok_and(|text| {
+        let json = saved_json(text);
+        json.trim_ascii().is_empty() || serde_json::from_str::<Config>(json).is_ok()
+    });
+    if readable {
+        return None;
+    }
+    for index in 1..=KEPT_UNREADABLE {
+        let copy = base.join(format!("{CONFIG_FILE}.corrupt-{index}"));
+        match fs::read(&copy) {
+            Ok(existing) if existing == bytes => return Some(copy),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                // Never overwrite a copy created after the read above.
+                let staged = settings::stage_write(&copy, &bytes).ok()?;
+                return staged.persist_noclobber(&copy).ok().map(|_| copy);
+            }
+            // Another unreadable version, or something that is not a file.
+            _ => continue,
+        }
+    }
+    None
 }
 
 pub fn absolute(path: &Path) -> Result<PathBuf> {
@@ -862,6 +912,100 @@ mod tests {
             Config::load(dir.path()).unwrap().theme.colors["accent"],
             "#333333"
         );
+    }
+
+    fn corrupt(dir: &Path, index: usize) -> PathBuf {
+        dir.join(format!("{CONFIG_FILE}.corrupt-{index}"))
+    }
+
+    #[test]
+    fn saving_over_an_unreadable_config_keeps_the_original_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        let broken = br#"{"profiles": {"Profile 1": {"launch": {}}, "activeProfile": "#;
+        fs::write(&path, broken).unwrap();
+        assert!(Config::load(dir.path()).is_err());
+
+        let config = Config::initial(dir.path());
+        config.save(dir.path()).unwrap();
+        assert_eq!(fs::read(corrupt(dir.path(), 1)).unwrap(), broken);
+        assert_eq!(Config::load(dir.path()).unwrap(), config);
+
+        // The replacement parses, so later saves make no further copies.
+        config.save(dir.path()).unwrap();
+        assert!(!corrupt(dir.path(), 2).exists());
+    }
+
+    #[test]
+    fn readable_empty_or_missing_configs_are_never_copied() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        assert_eq!(preserve_unreadable(dir.path()), None);
+        // Unknown fields from a newer launcher and byte order marks still parse.
+        fs::write(&path, b"\xef\xbb\xbf{\"futureSetting\": true}").unwrap();
+        assert_eq!(preserve_unreadable(dir.path()), None);
+        let twice = b"\xef\xbb\xbf\xef\xbb\xbf{\"futureSetting\": true}";
+        fs::write(&path, twice).unwrap();
+        assert!(Config::read_saved(dir.path()).unwrap().is_some());
+        assert_eq!(preserve_unreadable(dir.path()), None);
+        fs::write(&path, b" \r\n").unwrap();
+        assert_eq!(preserve_unreadable(dir.path()), None);
+        Config::initial(dir.path()).save(dir.path()).unwrap();
+        assert!(!corrupt(dir.path(), 1).exists());
+    }
+
+    #[test]
+    fn a_config_that_is_not_utf8_is_unreadable_and_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = b"{\"language\": \"de\xff\"}";
+        fs::write(dir.path().join(CONFIG_FILE), broken).unwrap();
+        assert!(Config::read_saved(dir.path()).is_err());
+        assert_eq!(preserve_unreadable(dir.path()), Some(corrupt(dir.path(), 1)));
+        assert_eq!(fs::read(corrupt(dir.path(), 1)).unwrap(), broken);
+    }
+
+    #[test]
+    fn unreadable_copies_are_deduplicated_and_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        fs::write(&path, b"{ first").unwrap();
+        assert_eq!(
+            preserve_unreadable(dir.path()),
+            Some(corrupt(dir.path(), 1))
+        );
+        // Bootstrap and the following save see the same bytes: one copy.
+        assert_eq!(
+            preserve_unreadable(dir.path()),
+            Some(corrupt(dir.path(), 1))
+        );
+        fs::write(&path, b"{ second").unwrap();
+        assert_eq!(
+            preserve_unreadable(dir.path()),
+            Some(corrupt(dir.path(), 2))
+        );
+        assert_eq!(fs::read(corrupt(dir.path(), 1)).unwrap(), b"{ first");
+
+        // A slot that is not a file is skipped, never replaced.
+        fs::create_dir(corrupt(dir.path(), 3)).unwrap();
+        fs::write(&path, b"{ third").unwrap();
+        assert_eq!(
+            preserve_unreadable(dir.path()),
+            Some(corrupt(dir.path(), 4))
+        );
+        assert!(corrupt(dir.path(), 3).is_dir());
+
+        fs::write(&path, b"{ fourth").unwrap();
+        assert_eq!(
+            preserve_unreadable(dir.path()),
+            Some(corrupt(dir.path(), 5))
+        );
+        // Every slot is used: the earliest copies stay and saving still works.
+        fs::write(&path, b"{ fifth").unwrap();
+        assert_eq!(preserve_unreadable(dir.path()), None);
+        Config::initial(dir.path()).save(dir.path()).unwrap();
+        assert!(!corrupt(dir.path(), 6).exists());
+        assert_eq!(fs::read(corrupt(dir.path(), 1)).unwrap(), b"{ first");
+        assert!(Config::load(dir.path()).is_ok());
     }
 
     #[cfg(windows)]

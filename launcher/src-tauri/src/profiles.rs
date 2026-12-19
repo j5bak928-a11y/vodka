@@ -470,6 +470,16 @@ pub(crate) fn export(config: Config, path: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// What `Config::load` returns once `config` is saved. On Linux it fills in
+    /// the automatic XDG data and cache folders that a test config leaves empty.
+    fn reloaded(config: &Config) -> Config {
+        #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+        let mut config = config.clone();
+        #[cfg(target_os = "linux")]
+        crate::platform::Environment::capture().populate(&mut config).unwrap();
+        config
+    }
+
     #[test]
     fn switches_and_saves_profiles_without_touching_unmanaged_settings() {
         let root = tempfile::tempdir().unwrap();
@@ -599,7 +609,7 @@ mod tests {
         assert!(loaded.launch.vsync);
         assert_eq!(values["frame_rate"], "60");
         assert!(loaded.profiles.contains_key("Quality"));
-        assert_eq!(Config::load(base).unwrap(), loaded);
+        assert_eq!(Config::load(base).unwrap(), reloaded(&loaded));
 
         let renamed = base.join("Performance.json");
         export(loaded.clone(), &renamed).unwrap();
@@ -613,7 +623,7 @@ mod tests {
         )
         .unwrap();
         assert!(edit(base, loaded.clone(), Action::Import(invalid)).is_err());
-        assert_eq!(Config::load(base).unwrap(), loaded);
+        assert_eq!(Config::load(base).unwrap(), reloaded(&loaded));
         assert_eq!(
             settings::load(&loaded.paths.data_dir).unwrap()["frame_rate"],
             "60"
@@ -721,7 +731,7 @@ mod tests {
         let (config, _) = edit(base, config, Action::Create("Fast".into())).unwrap();
         assert!(edit(base, config.clone(), Action::Rename("éCO".into())).is_err());
         assert!(edit(base, config.clone(), Action::Select("Missing".into())).is_err());
-        assert_eq!(Config::load(base).unwrap(), config);
+        assert_eq!(Config::load(base).unwrap(), reloaded(&config));
         assert!(export(config, &base.join("launcher-config.json")).is_err());
     }
 
