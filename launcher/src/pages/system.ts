@@ -421,6 +421,8 @@ async function applySetupFix(id: string): Promise<boolean> {
       await invoke<void>('open_link', { name: 'larpcity-releases' })
     } else if (id === 'driver') {
       await invoke<void>('open_link', { name: 'nvidia-driver' })
+    } else if (id === 'amd-driver') {
+      await invoke<void>('open_link', { name: 'amd-driver' })
     } else {
       if (['nvprofile', 'gpupref', 'shaders'].includes(id)) await state.runtimeAuto?.stop()
       state.setupResults[id] = await invoke<string>('pc_fix', { config: state.config, id })
@@ -515,7 +517,9 @@ function renderHardware(): string {
   const unknown = state.hardwarePending ? t('Detecting…') : t('Not reported')
   const driver = state.setupChecks.find(check => check.id === 'driver')
   // Older backends expose only the NVIDIA setup check with its recommendation.
-  const version = hw?.driverVersion || driver?.detail.match(/^Version (\d+(?:\.\d+)*)\.(?: |$)/)?.[1]
+  // Radeon's user-mode driver number does not name the Adrenalin release.
+  const adrenalin = state.setupChecks.find(check => check.id === 'amd-driver')?.detail.match(/^Adrenalin (\d+(?:\.\d+)+)\.(?: |$)/)?.[1]
+  const version = (adrenalin && `Adrenalin ${adrenalin}`) || hw?.driverVersion || driver?.detail.match(/^Version (\d+(?:\.\d+)*)\.(?: |$)/)?.[1]
   const facts = [
     [t('Graphics'), compactGpuName(hw?.gpu)],
     [t('VRAM'), hw?.vramBytes ? t('{0} GB', Math.round(hw.vramBytes / 2 ** 30)) : unknown],

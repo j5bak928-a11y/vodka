@@ -17,6 +17,9 @@ use serde::Serialize;
 
 use crate::config::Config;
 
+// Read on Windows only; the choice and the wording are tested everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod amd_driver;
 pub(crate) mod dxr;
 pub(crate) mod pagefile;
 pub(crate) mod shaders;
@@ -471,6 +474,9 @@ pub(crate) struct Facts {
     /// NVIDIA's driver version (e.g. 572.16), from the user-mode driver version.
     #[cfg(windows)]
     pub(crate) nvidia_driver: Option<(u32, u32)>,
+    /// AMD's Adrenalin version (e.g. 26.11.2), from the registry.
+    #[cfg(windows)]
+    pub(crate) amd_driver: Option<String>,
     /// Hardware (non-software) adapters.
     #[cfg(windows)]
     pub(crate) adapters: usize,
