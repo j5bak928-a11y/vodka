@@ -77,6 +77,8 @@ const UPDATE: &str = "Check for a VODKA update and try again.";
 const REPORT: &str = "If it happens again, copy diagnostics and include them in a bug report.";
 const PROFILE: &str = "Try one session with the Series S profile.";
 const FRAME_GEN: &str = "Try disabling frame generation and Settings → Graphics → Frame generation → Unlock frame generation.";
+const FSR_FRAME_GEN: &str = "Try one session with frame generation off.";
+const FSR_UPSCALER: &str = "Try one session with another upscaler.";
 const SYSTEM: &str = "Review the PC checks in System.";
 const ACCESS: u32 = 0xc000_0005;
 
@@ -98,6 +100,8 @@ const RULES: &[Rule] = &[
     Rule("watchdog", |e| e.watchdog, Likely, "The game may have timed out waiting for a frame or shader compilation.", &["Try Play again to reuse completed shaders.", "Close memory-intensive apps."]),
     Rule("amd-compiler", |e| e.code == ACCESS && e.module == Some("amdxc64.dll"), Likely, "The crash occurred in the AMD shader compiler.", &[UPDATE, PROFILE]),
     Rule("frame-gen", |e| e.code == ACCESS && matches!(e.module, Some("nvwgf2umx.dll" | "sl.interposer.dll" | "mfgunlocker.dll")), Likely, "The crash occurred in a graphics driver or frame generation component.", &[FRAME_GEN, SYSTEM]),
+    Rule("fsr-frame-gen", |e| e.code == ACCESS && e.module == Some("amd_fidelityfx_framegeneration_dx12.dll"), Likely, "The crash occurred in FSR frame generation.", &[FSR_FRAME_GEN, SYSTEM]),
+    Rule("fsr-upscaler", |e| e.code == ACCESS && e.module == Some("amd_fidelityfx_upscaler_dx12.dll"), Likely, "The crash occurred in FSR upscaling.", &[FSR_UPSCALER, SYSTEM]),
     Rule("access", |e| e.code == ACCESS, Unknown, "The game tried to access invalid memory. The cause is unknown.", &[LOGS, SYSTEM]),
     Rule("instruction", |e| e.code == 0xc000_001d, Unknown, "The processor encountered an invalid instruction.", &[SYSTEM, "Include your CPU model in the report."]),
     Rule("breakpoint", |e| e.code == 0x8000_0003, Unknown, "The game stopped at a breakpoint or a failed internal check.", &[LOGS, VERIFY]),
@@ -243,6 +247,55 @@ mod tests {
             .id,
             "watchdog"
         );
+    }
+
+    /// ffx.rs: frame generation called on a removed device read through a
+    /// null `this` in AMD's runtime. FSR runs on any vendor's card, so the
+    /// card names the component, never the GPU.
+    #[test]
+    fn a_fault_in_fsr_names_the_effect_and_suggests_one_session_without_it() {
+        let frame_gen = "larp: unhandled exception 0xc0000005 at AMD_FidelityFX_FrameGeneration_DX12.dll+0x2d1f4 (read 0x0: unmapped)";
+        for vendor in [Some(0x1002), Some(0x10de), None] {
+            let crash = card(
+                FAST_FAIL,
+                &[
+                    frame_gen,
+                    "  #0  amd_fidelityfx_framegeneration_dx12.dll+0x2d1f4",
+                ],
+                vendor,
+            );
+            assert_eq!(crash.id, "fsr-frame-gen");
+            assert_eq!(crash.confidence, Likely);
+            assert_eq!(crash.exception_code, Some(ACCESS));
+            assert_eq!(
+                crash.faulting_module.as_deref(),
+                Some("amd_fidelityfx_framegeneration_dx12.dll")
+            );
+            assert_eq!(crash.next_steps, [FSR_FRAME_GEN, SYSTEM, REPORT]);
+        }
+        let upscaler =
+            "larp: unhandled exception 0xc0000005 at amd_fidelityfx_upscaler_dx12.dll+0x91a0";
+        let crash = card(ACCESS, &[upscaler], Some(0x1002));
+        assert_eq!((crash.id, crash.confidence), ("fsr-upscaler", Likely));
+        assert_eq!(crash.next_steps, [FSR_UPSCALER, SYSTEM, REPORT]);
+
+        // Only the faulting module counts: a frame in FSR under another
+        // module's fault says nothing. The loader names no effect, so it
+        // keeps the generic diagnosis.
+        let other = "larp: unhandled exception 0xc0000005 at other.dll+0x18";
+        assert_eq!(
+            card(
+                ACCESS,
+                &[other, "  #1  amd_fidelityfx_framegeneration_dx12.dll+0x1"],
+                None
+            )
+            .id,
+            "access"
+        );
+        let loader = "larp: unhandled exception 0xc0000005 at amd_fidelityfx_loader_dx12.dll+0x10";
+        assert_eq!(card(ACCESS, &[loader], None).id, "access");
+        // A removed device keeps its own diagnosis.
+        assert_eq!(card(0x887a_0006, &[frame_gen], None).id, "gpu");
     }
 
     #[test]
