@@ -10,6 +10,16 @@ Start with the actual regression and a decision criterion. Examples include a fr
 4. Report individual runs and medians with spread. Record the sample count and frame-time p50, p95, p99, maximum and gaps over the chosen thresholds per minute. If reporting 1% low FPS, state the formula. One convention is 1000 divided by the mean of the slowest 1% of frame intervals in milliseconds, rounding the interval count up.
 5. Distinguish base, presented and displayed frames. Keep dropped frames and excluded windows visible. A parenthesized overlay estimate does not establish physical scanout. Compare like measurements.
 
+## Recording a route and its frame times
+
+Three switches make a run repeatable. Set them in the environment of the process that starts the game. None of them changes the shader or pipeline cache.
+
+- `LARP_INPUT_RECORD=<file>` writes controller slot 0 from the game's first in-game tick to an input script, with `w<seconds>` times that count from that tick. Keyboard and mouse are not recorded.
+- `LARP_INPUT_SCRIPT=<file>` plays a script back, so each step lands at the same moment of play however long compiling and loading took. `scripts/input-route-example.txt` shows every step. `mark <label>` starts a named segment of frame times. `shot <name>` and `done` write to the folder `LARP_INPUT_SCRIPT_OUT` names.
+- `LARP_FRAMETIMES=<file>` appends one line per present, the microseconds since the one before, flushed every second. A `mark` adds a `# <label>` line, so a summary can split the run into segments.
+
+A `shot` reads back one frame. Keep shots out of scored runs and take pictures in a separate run of the same route.
+
 ## Interpret carefully
 
 Line up timestamps across captures, including time zones and process age. A long interval in GPU wait can reflect missing submissions. CPU busy in a presentation trace can include elapsed time while descheduled. Host counters may overlap. Avoid adding them or diagnosing a cause from coincidence.
