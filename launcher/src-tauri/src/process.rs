@@ -34,7 +34,7 @@ mod evidence;
 use evidence::*;
 mod output;
 pub(crate) use output::Output;
-use output::{LOG_LIMIT, open_log, read_lines};
+use output::read_lines;
 mod plan;
 #[cfg(windows)]
 pub(crate) use plan::export_playtest_plan;
