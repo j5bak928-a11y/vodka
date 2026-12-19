@@ -11,9 +11,34 @@ export interface Crash {
   confidence: 'likely' | 'unknown'
 }
 
+/** What changed since the crash guard saved the settings that worked. */
+export interface GuardSince {
+  /** Seconds since 1970. */
+  started: number
+  /** The release then and now, when they differ. */
+  version: [string, string] | null
+  modsAdded: string[]
+  modsRemoved: string[]
+}
+
+/** One setting: a launch option (camelCase) or a settings.ini key. Empty is the default. */
+export interface GuardChange {
+  key: string
+  worked: string
+  crashed: string
+}
+
+/** The crash guard's offer after repeated crashes (crash_guard.rs). */
+export type GuardOffer =
+  | { kind: 'turnOn'; crashes: number }
+  | { kind: 'nothingSaved'; crashes: number }
+  | { kind: 'restore'; crashes: number; since: GuardSince; changes: GuardChange[] }
+  | { kind: 'unchanged'; crashes: number; since: GuardSince }
+
 /** Payload of process-status. Only unsuccessful, uncancelled Play exits have a card. */
 export interface DiagnosticStatus extends ProcessStatus {
   crash: Crash | null
+  crashGuard?: GuardOffer | null
 }
 
 /** process-log emits batches. source remains stdout, stderr or launcher. */

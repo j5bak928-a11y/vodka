@@ -30,6 +30,8 @@ export function changedSettings(sections: Section[]): Set<string> {
         if (readUiScale() !== 'auto') changed.add(key)
       } else if (key === 'rememberWindowState') {
         if (state.config.rememberWindowState === false) changed.add(key)
+      } else if (key === 'crashGuard') {
+        if (state.config.crashGuard) changed.add(key)
       } else if (key === 'bindings' || key === 'shaderReplace') {
         // Required install paths have no factory value. Optional overrides do.
         if (state.config.paths[key]) changed.add(key)
@@ -138,8 +140,8 @@ export async function resetSetting(key: string, hooks: ResetHooks): Promise<void
     await hooks.changePath(key, '')
     return
   }
-  if (key === 'rememberWindowState') {
-    await saveConfig(undefined, { key, value: true })
+  if (key === 'rememberWindowState' || key === 'crashGuard') {
+    await saveConfig(undefined, { key, value: key === 'rememberWindowState' })
     flashSaved(t('Saved'))
   } else if (key === 'uiScale') {
     writeUiScale('auto')

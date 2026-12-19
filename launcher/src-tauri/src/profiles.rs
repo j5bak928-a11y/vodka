@@ -27,6 +27,10 @@ pub(crate) enum Action {
     Rename(String),
     Select(String),
     Delete,
+    /// The crash guard's saved settings under a new profile, named like an
+    /// import. The window can only ask for this through `crash_guard::restore`.
+    #[serde(skip)]
+    Restore(String, Box<SettingsProfile>),
 }
 
 const MAX_PROFILE_BYTES: u64 = 256 * 1024;
@@ -299,6 +303,22 @@ fn available_name<'a>(config: &Config, name: &'a str) -> Result<&'a str> {
     Ok(name)
 }
 
+/// `name`, or `name (2)`, `name (3)` and so on when a profile already uses it.
+fn free_name(config: &Config, name: String) -> Result<String> {
+    valid_name(&name)?;
+    if available_name(config, &name).is_ok() {
+        return Ok(name);
+    }
+    Ok((2..)
+        .map(|index| {
+            let suffix = format!(" ({index})");
+            let prefix: String = name.chars().take(40 - suffix.len()).collect();
+            format!("{prefix}{suffix}")
+        })
+        .find(|candidate| available_name(config, candidate).is_ok())
+        .expect("a free profile name"))
+}
+
 pub(crate) fn edit(base: &Path, mut config: Config, action: Action) -> Result<(Config, Values)> {
     let path = if config.paths.data_dir.as_os_str().is_empty() {
         None
@@ -343,24 +363,17 @@ pub(crate) fn edit(base: &Path, mut config: Config, action: Action) -> Result<(C
                 name = shorten(stem);
             }
             let name = name.trim_end().to_owned();
-            valid_name(&name)?;
-            let name = if available_name(&config, &name).is_ok() {
-                name
-            } else {
-                (2..)
-                    .map(|index| {
-                        let suffix = format!(" ({index})");
-                        let prefix: String = name.chars().take(40 - suffix.len()).collect();
-                        format!("{prefix}{suffix}")
-                    })
-                    .find(|candidate| available_name(&config, candidate).is_ok())
-                    .expect("a free profile name")
-            };
+            let name = free_name(&config, name)?;
             switch(&mut config, name);
             Some(SettingsProfile {
                 launch: imported.launch,
                 settings: imported.settings,
             })
+        }
+        Action::Restore(name, saved) => {
+            let name = free_name(&config, name.trim().to_owned())?;
+            switch(&mut config, name);
+            Some(*saved)
         }
         Action::Create(name) => {
             let name = available_name(&config, &name)?.to_owned();

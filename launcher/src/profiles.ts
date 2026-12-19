@@ -6,18 +6,13 @@ import { icons } from './controls'
 import { setNotice } from './feedback'
 import { t } from './i18n'
 import { flushPendingWrites } from './flush'
+import { profileLabel } from './profile-label'
 import { el, profileEditBlocked, tx } from './render'
 import { state } from './state'
 import type { Config, Values } from './types'
 import { esc } from './ui'
 import { views } from './views'
 import { clearTrimUndo } from './vram-fit'
-
-function profileLabel(name: string): string {
-  if (name === 'Default') return t('Default')
-  const automatic = /^Profile ([1-9]\d*)$/.exec(name)
-  return automatic ? t('Profile {0}', automatic[1]) : name
-}
 
 function renderProfileSelect(id: string): string {
   const names = new Set([state.config.activeProfile, ...Object.keys(state.config.profiles)])
@@ -98,47 +93,52 @@ function profileError(error: unknown): string {
     case 'profile-data': return t('Set the data folder in Settings → Launcher → Folders to save settings.ini.')
     case 'profile-busy': return t('Wait for the current task to finish before changing profiles.')
     case 'profile-rollback': return t('Could not restore settings.ini. Check your settings before playing.')
+    case 'crash-guard-nothing-saved': return t('No working settings have been saved yet.')
     default: return t('Could not save the profile.')
   }
 }
 
-type ProfileOperation = ProfileAction | { kind: 'export'; path: string }
+// restore: the crash guard's saved settings as a new profile (crash_guard.rs).
+type ProfileOperation = ProfileAction | { kind: 'export'; path: string } | { kind: 'restore'; name: string }
 
-async function editProfile(action: ProfileOperation): Promise<void> {
+/** Resolves true once the change is saved. Errors are shown as a notice. */
+async function editProfile(action: ProfileOperation): Promise<boolean> {
   if (profileEditBlocked()) {
     for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
       select.value = state.config.activeProfile
     }
-    return
+    return false
   }
   // Match the native name check without stripping joiners from visible names.
   if ((action.kind === 'create' || action.kind === 'rename') &&
       !/[^\s\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u.test(action.name)) {
     setNotice(profileError('profile-name'), true)
     el('profile-name')?.focus()
-    return
+    return false
   }
   state.editingProfile = true
   views.updateChrome()
   try {
     // Include pending config, bindings and debounced settings.ini writes.
     // A retry from the previous profile must never run against the next one.
-    if (state.pendingPaths?.size && (await Promise.all(state.pendingPaths)).includes(false)) return
+    if (state.pendingPaths?.size && (await Promise.all(state.pendingPaths)).includes(false)) return false
     await flushPendingWrites()
     if (state.saveError) {
       setNotice(t('Save failed'), true)
-      return
+      return false
     }
     if (action.kind === 'export') {
       await invoke('export_profile', { path: action.path, config: state.config })
       setNotice(t('Profile exported.'))
-      return
+      return true
     }
     // Serialize profile mutations on configQueue so a concurrent theme click
     // cannot snapshot and overwrite the outgoing profile map.
     let result: [Config, Values] | undefined
     const run = (state.configQueue ?? Promise.resolve()).then(async () => {
-      result = await invoke<[Config, Values]>('edit_profile', { config: state.config, action })
+      result = action.kind === 'restore'
+        ? await invoke<[Config, Values]>('restore_known_good', { config: state.config, name: action.name })
+        : await invoke<[Config, Values]>('edit_profile', { config: state.config, action })
       state.config = result[0]
     })
     state.configQueue = run.then(() => undefined, () => undefined)
@@ -153,9 +153,11 @@ async function editProfile(action: ProfileOperation): Promise<void> {
     clearTrimUndo(true)
     setNotice()
     views.renderPane()
+    return true
   } catch (error) {
     setNotice(action.kind === 'export' ? t('Could not export the profile.') : profileError(error), true)
     el('notice')?.scrollIntoView({ block: 'nearest' })
+    return false
   } finally {
     for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
       select.value = state.config.activeProfile
